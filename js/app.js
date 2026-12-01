@@ -186,7 +186,11 @@
         here = to; buildPins();
         blend = { from: from, mix: 0, zoomA: 1, zoomB: 1 };
         const f0 = view.fov, endFov = baseFov();
-        anim = { t0: performance.now(), ms: reduce ? 260 : 950, ease: null, done: () => {
+        // sitting down: turn round toward your seat's view while you lower into it, so the chair's own view
+        // fades in already facing the table (instead of facing the wall behind the chair, then spinning)
+        const sitting = to.seated && !reduce;
+        const yaw0 = view.yaw, pitch0 = view.pitch, s1 = opt.end || to.start, spin = sitting ? wrap(s1.yaw - yaw0) : 0;
+        anim = { t0: performance.now(), ms: reduce ? 260 : (sitting ? 1350 : 950), ease: null, done: () => {
           blend = null; view.fov = endFov;
           ensure(id, true); preloadNext();
           // then turn to face the best view from here, if that is not the way you walked in
@@ -200,10 +204,18 @@
           else arrive();
         }, step: (t) => {
           const e = easeIO(t);
-          blend.mix = clamp((t - 0.18) / 0.6, 0, 1);
-          blend.zoomA = reduce ? 1 : 1 - 0.42 * ease(Math.min(t * 1.25, 1));    // the old room rushes past
-          blend.zoomB = reduce ? 1 : 1.22 - 0.22 * e;                             // the new one settles in
-          view.pitch = view.pitch * (1 - 0.08);
+          if (sitting) {
+            view.yaw = yaw0 + spin * e;
+            view.pitch = pitch0 + (s1.pitch - pitch0) * e;
+            blend.mix = clamp((t - 0.42) / 0.45, 0, 1);
+            blend.zoomA = 1 - 0.3 * ease(Math.min(t * 1.4, 1));
+            blend.zoomB = 1.12 - 0.12 * e;
+          } else {
+            blend.mix = clamp((t - 0.18) / 0.6, 0, 1);
+            blend.zoomA = reduce ? 1 : 1 - 0.42 * ease(Math.min(t * 1.25, 1));    // the old room rushes past
+            blend.zoomB = reduce ? 1 : 1.22 - 0.22 * e;                             // the new one settles in
+            view.pitch = view.pitch * (1 - 0.08);
+          }
           view.fov = f0 + (endFov - f0) * e;
         } };
         kick();
