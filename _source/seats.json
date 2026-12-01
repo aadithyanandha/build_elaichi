@@ -1,0 +1,110 @@
+{
+ "note": "Camera positions for render_seats.py (Blender coordinates, metres).",
+ "seats": [
+  {
+   "id": "t1",
+   "name": "Table 1",
+   "location": [
+    -2.335,
+    -0.848,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t1.jpg"
+  },
+  {
+   "id": "t2",
+   "name": "Table 2",
+   "location": [
+    -2.335,
+    0.349,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t2.jpg"
+  },
+  {
+   "id": "t3",
+   "name": "Table 3",
+   "location": [
+    -2.335,
+    1.549,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t3.jpg"
+  },
+  {
+   "id": "t4",
+   "name": "Table 4",
+   "location": [
+    2.32,
+    2.068,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t4.jpg"
+  },
+  {
+   "id": "t5",
+   "name": "Table 5",
+   "location": [
+    2.32,
+    0.921,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t5.jpg"
+  },
+  {
+   "id": "t6",
+   "name": "Table 6",
+   "location": [
+    2.32,
+    -0.11,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t6.jpg"
+  },
+  {
+   "id": "t7",
+   "name": "Table 7",
+   "location": [
+    2.32,
+    -1.274,
+    1.2
+   ],
+   "rotation_euler_deg": [
+    90.0,
+    0.0,
+    0.0
+   ],
+   "file": "seat-t7.jpg"
+  }
+ ]
+}

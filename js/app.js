@@ -4,6 +4,7 @@
   'use strict';
 
   const D = window.ELAICHI, T = window.ELAICHI_TOUR, Pano = window.ElaichiPano;
+  const S = window.ELAICHI_SEATS || { from: 'tables', tables: [] };
   const $ = (s, r) => (r || document).querySelector(s);
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -17,7 +18,8 @@
 
   const body = document.body, room = $('#room'), canvas = $('#gl'), pinsEl = $('#pins');
   const layer = $('#layer'), veil = $('#veil'), topbar = $('#top'), hint = $('#hint'), placesEl = $('#places');
-  const nodes = { board: $('#board'), ticket: $('#ticket'), panel: $('#panel'), dish: $('#dish') };
+  const nodes = { board: $('#board'), ticket: $('#ticket'), panel: $('#panel'), dish: $('#dish'), pad: $('#pad') };
+  const seatbar = $('#seatbar');
   const stack = [];                       // what is open, innermost last
 
   /* ------------------------------------------------------------------ credits (CC BY needs them shown) */
@@ -58,7 +60,10 @@
 
   /* ------------------------------------------------------------------ the view */
   const points = {}; T.points.forEach((p) => { points[p.id] = p; });
+  const tablesById = {};
+  S.tables.forEach((t) => { tablesById[t.id] = t; points[t.point.id] = t.point; t.point.tableId = t.id; });
   let here = points.entrance;
+  let seated = null;               // the table you are sitting at, if any
   const view = { yaw: here.start.yaw, pitch: here.start.pitch, fov: 72 };
   const vel = { yaw: 0, pitch: 0 };
   let anim = null;                 // a running turn or step
@@ -129,6 +134,14 @@
       b.innerHTML = '<span class="ring" aria-hidden="true"></span><span class="step-label">' + esc(s.label) + '</span>';
       pinsEl.appendChild(b); pinEls.push({ el: b, yaw: s.yaw, pitch: s.pitch, step: s });
     });
+    if (here.id === S.from) S.tables.forEach((t) => {      // a ring on each table top: sit here
+      if (seated === t) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'step on-floor seat'; b.dataset.sit = t.id;
+      b.setAttribute('aria-label', 'Sit at ' + t.name);
+      b.innerHTML = '<span class="ring" aria-hidden="true"></span><span class="step-label">Sit at ' + esc(t.name.toLowerCase()) + '</span>';
+      pinsEl.appendChild(b); pinEls.push({ el: b, yaw: t.ring.yaw, pitch: t.ring.pitch, step: { pitch: t.ring.pitch, dist: t.ring.dist, floor: true }, seat: t });
+    });
     placesEl.querySelectorAll('button').forEach((b) => { b.setAttribute('aria-current', b.dataset.go === here.id ? 'true' : 'false'); });
     canvas.setAttribute('aria-label', 'Inside Elaichi, ' + here.name.toLowerCase() + '. Drag to look around.');
   }
@@ -142,14 +155,15 @@
       if (p.step) {   // a ring on the floor flattens with distance and with how steeply you look down at it
         const k = clamp(Math.sin(Math.abs(p.step.pitch) * Math.PI / 180) * 1.6, 0.28, 1);
         p.el.style.setProperty('--squash', p.step.floor ? k.toFixed(3) : '1');
-        p.el.style.setProperty('--size', clamp(260 / Math.max(p.step.dist, 1) * 72 / view.fov, 34, 120).toFixed(1) + 'px');
+        p.el.style.setProperty('--size', (p.seat ? clamp(150 / Math.max(p.step.dist, 1) * 72 / view.fov, 30, 96)
+                                                 : clamp(260 / Math.max(p.step.dist, 1) * 72 / view.fov, 34, 120)).toFixed(1) + 'px');
       }
     }
   }
   const spotFor = (open) => { const p = pinEls.find((x) => x.open === open && !x.el.hidden); return p ? p.el : null; };
 
   /* ------------------------------------------------------------------ walking from one point to another */
-  let walking = false;
+  let walking = false, invited = false;
   function ensure(id, full) {
     const t = tex[id] || (tex[id] = {});
     const p = points[id];
@@ -157,13 +171,17 @@
     if (full && !t.fullP) t.fullP = pano.load(p.image).then((x) => { t.full = x; kick(); });
     return full ? Promise.race([t.fullP, t.smallP.then(() => new Promise((ok) => setTimeout(ok, 900)))]) : t.smallP;
   }
-  function walkTo(id) {
+  // opt.toward: which way to face before stepping; opt.end: which way to face on arrival; opt.done: called after
+  function walkTo(id, opt) {
+    opt = opt || {};
     if (walking || !pano || id === here.id) return;
     const from = here, to = points[id], step = from.steps.find((s) => s.to === id);
     walking = true; hint.classList.add('is-done');
-    const toward = step ? step.yaw : view.yaw;
+    if (seated && !to.seated) setSeated(null);                 // walking away means standing up
+    const toward = opt.toward ? opt.toward.yaw : (step ? step.yaw : view.yaw);
+    const towardPitch = opt.toward ? opt.toward.pitch : (step ? step.pitch : 0);
     const ready = ensure(id, true);
-    turnTo(toward, clamp(step ? step.pitch * 0.35 : 0, -12, 6), view.fov, reduce ? 1 : 520, () => {
+    turnTo(toward, clamp(towardPitch * 0.35, -12, 6), view.fov, reduce ? 1 : 520, () => {
       ready.then(() => {
         here = to; buildPins();
         blend = { from: from, mix: 0, zoomA: 1, zoomB: 1 };
@@ -172,9 +190,14 @@
           blend = null; view.fov = endFov;
           ensure(id, true); preloadNext();
           // then turn to face the best view from here, if that is not the way you walked in
-          const s0 = to.start, turn = Math.abs(wrap(s0.yaw - view.yaw));
-          if (turn > 45) turnTo(s0.yaw, s0.pitch, endFov, reduce ? 1 : 900 + turn * 5, () => { walking = false; });
-          else { walking = false; kick(); }
+          const s0 = opt.end || to.start, turn = Math.abs(wrap(s0.yaw - view.yaw));
+          const arrive = () => {
+            walking = false; kick();
+            if (opt.done) opt.done();
+            else if (to.id === S.from && !seated && !invited) { invited = true; say('Want to order? Sit at a table: ' + (fine ? 'click' : 'tap') + ' the ring on any table top.'); }
+          };
+          if (turn > 45 || to.seated || opt.end) turnTo(s0.yaw, s0.pitch, endFov, reduce ? 1 : 700 + turn * 5, arrive);
+          else arrive();
         }, step: (t) => {
           const e = easeIO(t);
           blend.mix = clamp((t - 0.18) / 0.6, 0, 1);
@@ -189,8 +212,10 @@
   }
   function preloadNext() {
     const order = here.steps.map((s) => s.to);
+    const seats = here.id === S.from ? S.tables.filter((t) => t.point.image).map((t) => t.point.id) : [];   // only the small seat views
     order.reduce((p, id) => p.then(() => ensure(id, false)), Promise.resolve())
       .then(() => order.reduce((p, id) => p.then(() => ensure(id, true)), Promise.resolve()))
+      .then(() => seats.reduce((p, id) => p.then(() => ensure(id, false)), Promise.resolve()))
       .catch(() => {});
   }
 
@@ -360,6 +385,7 @@
         '<h3 class="ticket-h">What goes into it</h3>' +
         '<ul class="made">' + it.made.map((m) => '<li>' + esc(m) + '</li>').join('') + '</ul>' +
         (it.tip ? '<p class="ticket-tip">' + esc(it.tip) + '</p>' : '') +
+        addRow(slug(it.name)) +
       '</div>';
     show('ticket', node, fromEl);
   }
@@ -442,7 +468,9 @@
       '<div class="dish-text">' +
         '<p class="dish-kind"><span class="mark' + (d.veg ? '' : ' nonveg') + '" aria-hidden="true"></span>' + (d.veg ? 'Vegetarian' : 'Non-vegetarian') + ', from the ' + esc(shelf.name.toLowerCase()) + ' shelf</p>' +
         '<h2 class="dish-name" id="dish-title">' + esc(d.name) + '</h2>' +
-        '<p class="dish-price">' + rupee(d.price) + '</p>' +
+        '<div class="add-row dish-buy"><p class="dish-price">' + rupee(d.price) + '</p>' +
+          '<button type="button" class="add" data-add="' + id + '" data-plain>' + (cart.get(id) ? 'Add another' : 'Add to order') + '</button>' +
+          '<p class="add-note" role="status">' + addNote(id) + '</p></div>' +
         '<p class="dish-line">' + esc(d.line) + '</p>' +
         '<p class="dish-made">' + esc(d.made) + '.</p>' +
         '<p class="dish-score"><span class="star" aria-hidden="true">★</span>' + d.rating + ' out of 5, from ' + d.count + ' reviews</p>' +
@@ -486,6 +514,236 @@
     img.style.setProperty('--rx', (-ny * 7).toFixed(2) + 'deg');
   });
 
+  /* ------------------------------------------------------------------ taking a seat
+     From "At the tables" each table top has a ring. Sitting moves you to the view from that seat
+     (rendered in Blender, js/seats.js); until a seat's view is rendered, the view leans in toward
+     the table instead. You can order without sitting, but the kitchen needs a table to send it. */
+  let sayTimer = 0;
+  function say(text, ms) {
+    hint.textContent = text; hint.classList.add('is-said'); hint.classList.remove('is-done');
+    clearTimeout(sayTimer); sayTimer = setTimeout(() => hint.classList.add('is-done'), ms || 6500);
+  }
+  function closeAll() { while (stack.length) closeTop(); }
+
+  function setSeated(t) {
+    seated = t;
+    if (t) invited = true;                                     // no need to suggest sitting down any more
+    body.classList.toggle('is-seated', !!t);
+    if (pano && here.id === S.from) buildPins();               // no ring on the table you are sitting at
+    refresh();
+  }
+  function sat(t) {
+    say('You are at ' + t.name.toLowerCase() + '. Order from the menu boards, the display, or your order pad.');
+    setTimeout(() => { if (seated === t && !stack.length && !walking) openPad(seatbar.querySelector('[data-order]')); }, reduce ? 0 : 700);
+  }
+  function sit(id) {
+    const t = tablesById[id];
+    if (!t || walking) return;
+    if (seated === t) { openPad(); return; }
+    if (!pano) { setSeated(t); openPad(); return; }
+    body.classList.remove('is-choosing');
+    if (t.point.image) {
+      walkTo(t.point.id, { toward: here.id === S.from ? t.ring : null, done: () => { setSeated(t); sat(t); } });
+      return;
+    }
+    const lean = () => {
+      walking = true;
+      turnTo(t.ring.yaw, clamp(t.ring.pitch * 0.6, -28, 0), Math.max(fovLimits()[0], 50), reduce ? 1 : 1100, () => { walking = false; setSeated(t); sat(t); });
+    };
+    if (here.id === S.from) lean(); else walkTo(S.from, { toward: null, done: lean });
+  }
+  function stand() {
+    const t = seated;
+    if (!t || walking) return;
+    if (pano && here.seated) walkTo(S.from, { end: { yaw: t.ring.yaw, pitch: -10 } });   // walking off clears the seat
+    else { setSeated(null); if (pano) turnTo(view.yaw, -6, baseFov(), reduce ? 1 : 700); }
+  }
+  function findTable() {
+    closeAll();
+    if (!pano) { openPad(); return; }
+    const choose = () => {
+      body.classList.add('is-choosing');
+      say((fine ? 'Click' : 'Tap') + ' the ring on a table to sit down. Drag to see the other tables.', 8000);
+      setTimeout(() => body.classList.remove('is-choosing'), 8000);
+    };
+    if (seated && here.seated) { walkTo(S.from, { end: { yaw: 75, pitch: -20 }, done: choose }); return; }
+    if (seated) setSeated(null);
+    if (here.id === S.from) turnTo(75, -20, baseFov(), reduce ? 1 : 1100, choose);
+    else walkTo(S.from, { end: { yaw: 75, pitch: -20 }, done: choose });
+  }
+
+  /* ------------------------------------------------------------------ the menu as one list, and the order */
+  const slug = (s) => String(s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');          // same as _source/tools/make_menu.js
+  const BY_ID = {}, GROUPS = [];
+  const reg = (m) => { BY_ID[m.id] = m; return m; };
+  Object.keys(D.boards).forEach((bid) => {
+    GROUPS.push({ title: D.boards[bid].title, items: D.boards[bid].items.map((it) => reg({ id: slug(it.name), name: it.name, price: it.price })) });
+  });
+  Object.keys(D.shelves).forEach((sid) => {
+    const sh = D.shelves[sid];
+    GROUPS.push({ title: sh.name, items: sh.order.map((id) => reg({ id: id, name: D.dishes[id].name, price: D.dishes[id].price, veg: D.dishes[id].veg })) });
+  });
+
+  const cart = new Map();
+  const guest = { name: '', note: '' };
+  try {                                                   // keep the order if the page is reloaded
+    const c = JSON.parse(sessionStorage.getItem('elaichi-order') || 'null');
+    if (c && Array.isArray(c.items)) c.items.forEach((x) => { if (BY_ID[x[0]]) cart.set(x[0], clamp(+x[1] || 0, 1, 9)); });
+    if (c && c.name) guest.name = String(c.name).slice(0, 60);
+  } catch (e) {}
+  function keep() { try { sessionStorage.setItem('elaichi-order', JSON.stringify({ items: [...cart], name: guest.name })); } catch (e) {} }
+  const count = () => { let n = 0; cart.forEach((q) => { n += q; }); return n; };
+  const total = () => { let s = 0; cart.forEach((q, id) => { s += BY_ID[id].price * q; }); return s; };
+  function setQty(id, q) {
+    if (!BY_ID[id]) return;
+    q = clamp(q, 0, 9);
+    if (q) cart.set(id, q); else cart.delete(id);
+    keep(); refresh();
+  }
+
+  const PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+  const MINUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10"/></svg>';
+
+  // "Add to order" under a drink's slip and under a plate from the display
+  function addNote(id) {
+    const q = cart.get(id) || 0;
+    return q ? q + ' in your order · <button type="button" class="link" data-order>See your order</button>' : '';
+  }
+  function addRow(id) {
+    return '<div class="add-row"><button type="button" class="add" data-add="' + id + '">' + (cart.get(id) ? 'Add another' : 'Add to order') + ' · ' + rupee(BY_ID[id].price) + '</button>' +
+      '<p class="add-note" role="status">' + addNote(id) + '</p></div>';
+  }
+
+  // the bar above the places: where you are sitting, your order, stand up
+  function renderBar() {
+    const n = count();
+    const show = !!seated || n > 0;
+    body.classList.toggle('has-bar', show);
+    seatbar.hidden = !show;
+    if (!show) return;
+    seatbar.innerHTML = (seated ? '<span class="sb-where">' + esc(seated.name) + '</span>' : '') +
+      '<button type="button" class="sb-order" data-order>' + (n ? 'Your order · ' + n + ' · ' + rupee(total()) : 'Order') + '</button>' +
+      (seated ? '<button type="button" class="sb-stand" data-stand>Stand up</button>' : '');
+  }
+
+  /* ------------------------------------------------------------------ the order pad */
+  function padHTML() {
+    return closeBtn('Close your order') +
+      '<div class="card-body">' +
+        '<p class="pad-kicker">Elaichi · Coffee &amp; Kitchen</p>' +
+        '<h2 class="pad-title" id="pad-title">Your order</h2>' +
+        '<p class="pad-where"></p>' +
+        '<p class="pad-intro">Everything is made when you order it. Tap + to add.</p>' +
+        '<div class="pad-menu">' + GROUPS.map((g) =>
+          '<h3 class="pad-h">' + esc(g.title) + '</h3><ul class="pad-list">' + g.items.map((m) =>
+            '<li class="pad-item" data-id="' + m.id + '">' +
+              '<span class="pi-name">' + (m.veg === undefined ? '' : '<span class="mark' + (m.veg ? '' : ' nonveg') + '" role="img" aria-label="' + (m.veg ? 'Vegetarian' : 'Non-vegetarian') + '"></span>') + esc(m.name) + '</span>' +
+              '<span class="pi-price">' + rupee(m.price) + '</span>' +
+              '<span class="pi-qty">' +
+                '<button type="button" class="qty" data-qty="-1" aria-label="One less ' + esc(m.name) + '">' + MINUS + '</button>' +
+                '<output class="qty-n"></output>' +
+                '<button type="button" class="qty" data-qty="1" aria-label="Add ' + esc(m.name) + '">' + PLUS + '</button>' +
+              '</span></li>').join('') + '</ul>').join('') +
+        '</div>' +
+        '<div class="pad-bill"></div>' +
+        '<div class="pad-guest">' +
+          '<label class="field"><span>Your name <i>optional</i></span><input type="text" name="name" autocomplete="given-name" maxlength="60"></label>' +
+          '<label class="field"><span>A note for the kitchen <i>optional</i></span><textarea name="note" rows="2" maxlength="300" placeholder="Less sugar, no onion, extra chutney"></textarea></label>' +
+          '<label class="hp" aria-hidden="true">Leave this empty <input type="text" name="website" tabindex="-1" autocomplete="off"></label>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pad-send"><div class="pad-act"></div><p class="pad-status" role="status"></p></div>';
+  }
+  function updatePad() {
+    const node = nodes.pad;
+    if (!node.querySelector('.pad-menu')) return;          // closed after sending: nothing to update
+    node.querySelectorAll('.pad-item').forEach((li) => {
+      const q = cart.get(li.dataset.id) || 0;
+      li.classList.toggle('has', q > 0);
+      $('.qty-n', li).textContent = q ? String(q) : '';
+    });
+    $('.pad-where', node).textContent = seated
+      ? seated.name + (seated.kind === 'bench' ? ', on the bench by the window' : ', by the green wall')
+      : 'You have not sat down yet';
+    const n = count();
+    $('.pad-bill', node).innerHTML = n ? '<h3 class="pad-h">On your bill</h3><ul class="bill">' +
+      [...cart].map((x) => '<li><span>' + x[1] + ' × ' + esc(BY_ID[x[0]].name) + '</span><b>' + rupee(BY_ID[x[0]].price * x[1]) + '</b></li>').join('') +
+      '</ul><p class="bill-total"><span>Total</span><b>' + rupee(total()) + '</b></p>' : '';
+    $('.pad-guest', node).hidden = !n;
+    const act = $('.pad-act', node);
+    if (!seated) {
+      act.innerHTML = '<p class="pad-need">Take a seat first, so we know where to bring it.</p>' +
+        '<div class="pad-choose">' + (pano ? '<button type="button" class="send" data-find>Find a table</button><span>or pick one</span>' : '<span>Your table</span>') +
+        '<span class="chips">' + S.tables.map((t) => '<button type="button" data-sit="' + t.id + '" aria-label="Sit at ' + esc(t.name.toLowerCase()) + '">' + esc(t.name.replace('Table ', '')) + '</button>').join('') + '</span></div>';
+    } else {
+      act.innerHTML = '<button type="button" class="send" data-send' + (n ? '' : ' disabled') + '>' +
+        (n ? 'Send to the kitchen · ' + rupee(total()) : 'Add something to send it') + '</button>';
+    }
+  }
+  function openPad(fromEl) {
+    const node = nodes.pad;
+    if (stack.some((s) => s.node === node)) return;
+    node.className = 'card paper pad';
+    node.innerHTML = padHTML();
+    $('input[name="name"]', node).value = guest.name;
+    $('textarea', node).value = guest.note;
+    updatePad();
+    show('pad', node, fromEl || null);
+  }
+  nodes.pad.addEventListener('input', (e) => {
+    if (e.target.name === 'name') { guest.name = e.target.value; keep(); }
+    if (e.target.name === 'note') guest.note = e.target.value;
+  });
+
+  let sending = false;
+  function send() {
+    const node = nodes.pad, btn = $('[data-send]', node);
+    if (sending || !seated || !count() || !btn) return;
+    sending = true; btn.disabled = true; btn.textContent = 'Sending to the kitchen…';
+    $('.pad-status', node).textContent = '';
+    const lines = [...cart], table = seated.name;
+    const hp = $('input[name="website"]', node);
+    fetch('api/order', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ table: table, name: guest.name.trim(), note: guest.note.trim(), website: hp ? hp.value : '', items: lines.map((x) => ({ id: x[0], qty: x[1] })) })
+    }).then((r) => r.json().catch(() => ({})).then((j) => ({ ok: r.ok, j: j })))
+      .then((res) => {
+        sending = false;
+        if (!res.ok || !res.j.ok) { const e = new Error(res.j.error || ''); e.mine = !!res.j.error; throw e; }
+        cart.clear(); guest.note = ''; keep(); renderBar();
+        sent(res.j, lines, table);
+      })
+      .catch((e) => {
+        sending = false; updatePad();
+        $('.pad-status', node).textContent = e.mine ? e.message : 'We could not reach the kitchen. Check your connection and try again.';
+      });
+  }
+  function sent(j, lines, table) {
+    const node = nodes.pad;
+    node.innerHTML = closeBtn('Close') + '<div class="card-body pad-done">' +
+      '<p class="pad-kicker">Order ' + esc(j.no) + '</p>' +
+      '<h2 class="pad-title" id="pad-title">Sent to the kitchen</h2>' +
+      '<p class="pad-thanks">Thank you' + (guest.name.trim() ? ', ' + esc(guest.name.trim()) : '') + '. We will bring it to ' + esc(table.toLowerCase()) + '.</p>' +
+      '<ul class="bill">' + lines.map((x) => '<li><span>' + x[1] + ' × ' + esc(BY_ID[x[0]].name) + '</span><b>' + rupee(BY_ID[x[0]].price * x[1]) + '</b></li>').join('') + '</ul>' +
+      '<p class="bill-total"><span>Total</span><b>' + rupee(j.total) + '</b></p>' +
+      '<p class="pad-foot">You pay at the counter on your way out.</p>' +
+      '<button type="button" class="send" data-close data-autofocus>Done</button>' +
+    '</div>';
+    const done = $('[data-autofocus]', node); if (done) done.focus({ preventScroll: true });
+    node.scrollTop = 0;
+  }
+
+  function refresh() {
+    renderBar();
+    updatePad();
+    document.querySelectorAll('.add-row').forEach((row) => {
+      const b = $('[data-add]', row), id = b.dataset.add;
+      b.textContent = (cart.get(id) ? 'Add another' : 'Add to order') + (b.hasAttribute('data-plain') ? '' : ' · ' + rupee(BY_ID[id].price));
+      $('.add-note', row).innerHTML = addNote(id);
+    });
+  }
+
   /* ------------------------------------------------------------------ wiring */
   function route(open, fromEl) {
     const parts = open.split(':'), kind = parts[0], ref = parts[1];
@@ -511,7 +769,22 @@
     const act = t.closest('.action');
     if (act && act.tagName === 'A') return;                    // a real mailto link: let the browser open the mail app
     if (act) { act.nextElementSibling.textContent = act.dataset.note; return; }
+    const addB = t.closest('[data-add]');
+    if (addB) { setQty(addB.dataset.add, (cart.get(addB.dataset.add) || 0) + 1); return; }
+    const qb = t.closest('[data-qty]');
+    if (qb) { const id = qb.closest('.pad-item').dataset.id; setQty(id, (cart.get(id) || 0) + (+qb.dataset.qty)); return; }
+    if (t.closest('[data-send]')) { send(); return; }
+    if (t.closest('[data-find]')) { findTable(); return; }
+    const ord = t.closest('[data-order]');
+    if (ord) { openPad(ord); return; }
+    if (t.closest('[data-stand]')) { stand(); return; }
+    const sitB = t.closest('[data-sit]');
+    if (sitB && sitB.closest('#pad')) {                        // a table number on the order pad
+      if (!pano) { setSeated(tablesById[sitB.dataset.sit]); return; }
+      closeAll(); sit(sitB.dataset.sit); return;
+    }
     if (justDragged) return;
+    if (sitB) { sit(sitB.dataset.sit); return; }
     const go = t.closest('[data-go]');
     if (go) { walkTo(go.dataset.go); return; }
     const opener = t.closest('[data-open]');
@@ -526,7 +799,7 @@
     if (e.key === 'Escape') { e.preventDefault(); closeTop(); return; }
     if (e.key === 'Tab') {                                // keep the keyboard inside whatever is open
       const node = stack[stack.length - 1].node;
-      const f = Array.prototype.filter.call(node.querySelectorAll('button, [href], [tabindex]:not([tabindex="-1"])'), (x) => x.offsetParent !== null);
+      const f = Array.prototype.filter.call(node.querySelectorAll('button:not([disabled]), [href], input, textarea, [tabindex]:not([tabindex="-1"])'), (x) => x.offsetParent !== null);
       if (!f.length) return;
       const first = f[0], lastEl = f[f.length - 1];
       if (e.shiftKey && document.activeElement === first) { e.preventDefault(); lastEl.focus(); }
@@ -566,6 +839,7 @@
   }
 
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  renderBar();
   let loaded;
   try { if (Pano && !/[?&]flat\b/.test(location.search)) pano = new Pano(canvas); } catch (e) { pano = null; }
   if (pano) {
